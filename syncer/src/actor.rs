@@ -437,6 +437,13 @@ where
                             // Cache finalization by round
                             let round = finalization.round();
                             let commitment = finalization.proposal.payload;
+                            debug!(
+                                ?round,
+                                ?commitment,
+                                epoch = round.epoch().get(),
+                                view = round.view().get(),
+                                "received finalization certificate"
+                            );
                             self.cache.put_finalization(round, commitment, finalization.clone()).await;
 
                             // Search for block locally, otherwise fetch it remotely
@@ -456,7 +463,13 @@ where
                                 debug!(?round, height, "finalized block stored");
                             } else {
                                 // Otherwise, fetch the block from the network.
-                                debug!(?round, ?commitment, "finalized block missing");
+                                debug!(
+                                    ?round,
+                                    ?commitment,
+                                    epoch = round.epoch().get(),
+                                    view = round.view().get(),
+                                    "finalized block missing - fetching from network"
+                                );
                                 resolver.fetch(Request::<B>::Block(commitment)).await;
                             }
                         }
@@ -1026,11 +1039,28 @@ where
         application: &mut impl Reporter<Activity = Update<B, S, A>>,
     ) {
         let start = self.last_processed_height.saturating_add(1);
+        debug!(
+            last_processed_height = self.last_processed_height,
+            tip = self.tip,
+            start,
+            "attempting to repair gaps in finalized blocks"
+        );
         'cache_repair: loop {
             let (gap_start, Some(gap_end)) = self.finalized_blocks.next_gap(start) else {
                 // No gaps detected
+                debug!(
+                    last_processed_height = self.last_processed_height,
+                    tip = self.tip,
+                    "no gaps detected in finalized blocks"
+                );
                 return;
             };
+            debug!(
+                gap_start = ?gap_start,
+                gap_end,
+                last_processed_height = self.last_processed_height,
+                "detected gap in finalized blocks - attempting repair"
+            );
 
             // Attempt to repair the gap backwards from the end of the gap, using
             // blocks from our local storage.
@@ -1060,10 +1090,21 @@ where
                     cursor = block;
                 } else {
                     // Request the next missing block digest
+                    debug!(
+                        ?commitment,
+                        cursor_height = cursor.height(),
+                        gap_start,
+                        "block not found in cache - fetching from network"
+                    );
                     resolver.fetch(Request::<B>::Block(commitment)).await;
                     break 'cache_repair;
                 }
             }
+            debug!(
+                gap_start = ?gap_start,
+                gap_end,
+                "successfully repaired gap"
+            );
         }
 
         // Request any finalizations for missing items in the archive, up to
@@ -1079,6 +1120,12 @@ where
             .map(|height| Request::<B>::Finalized { height })
             .collect::<Vec<_>>();
         if !requests.is_empty() {
+            debug!(
+                num_requests = requests.len(),
+                start,
+                max_repair = self.max_repair.get(),
+                "fetching finalizations for missing blocks"
+            );
             resolver.fetch_all(requests).await
         }
     }

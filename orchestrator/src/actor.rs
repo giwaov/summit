@@ -238,21 +238,31 @@ where
                         // Only request the orchestrator if we don't already have it.
                         continue;
                     };
+                    let engines_active: Vec<_> = engines.keys().map(|e| e.get()).collect();
                     debug!(
                         their_epoch,
+                        our_epoch = our_epoch.get(),
+                        ?engines_active,
                         ?from,
+                        boundary_height,
                         "received backup message from future epoch, requesting orchestrator"
                     );
 
                     // Send the request to the orchestrator. This operation is best-effort.
                     if orchestrator_sender.send(
-                        Recipients::One(from),
+                        Recipients::One(from.clone()),
                         UInt(our_epoch.get()).encode().freeze(),
                         true
                     ).await.is_err() {
                         warn!("failed to send orchestrator request, shutting down orchestrator");
                         break;
                     }
+                    debug!(
+                        our_epoch = our_epoch.get(),
+                        their_epoch,
+                        ?from,
+                        "sent orchestrator request for epoch boundary finalization"
+                    );
                 },
                 message = orchestrator_receiver.recv() => {
                     let Ok((from, bytes)) = message else {
@@ -279,18 +289,19 @@ where
                     debug!(
                         epoch = epoch.get(),
                         boundary_height,
+                        finalization_round = ?finalization.round(),
                         ?from,
-                        "received message on pending network from old epoch. forwarding orchestrator"
+                        "received orchestrator request for old epoch - forwarding finalization"
                     );
 
                     // Forward the finalization to the sender. This operation is best-effort.
                     //
                     // TODO (#2032): Send back to orchestrator for direct insertion into marshal.
-                    let message = Voter::<MultisigScheme<C, V>, Digest>::Finalization(finalization);
+                    let message = Voter::<MultisigScheme<C, V>, Digest>::Finalization(finalization.clone());
                     if recovered_global_sender
                         .send(
                             epoch.get(),
-                            Recipients::One(from),
+                            Recipients::One(from.clone()),
                             message.encode().freeze(),
                             false,
                         )
@@ -298,6 +309,13 @@ where
                             warn!("failed to forward finalization, shutting down orchestrator");
                             break;
                         }
+                    debug!(
+                        epoch = epoch.get(),
+                        boundary_height,
+                        finalization_round = ?finalization.round(),
+                        ?from,
+                        "successfully forwarded finalization to requesting peer on epoch channel"
+                    );
                 },
                 transition = self.mailbox.next() => {
                     let Some(transition) = transition else {
